@@ -1,0 +1,282 @@
+"use client";
+
+import { useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { Sparkles } from "lucide-react";
+import { useStudent } from "@/lib/store";
+import { useLanguage, useTranslate } from "@/lib/i18n";
+import { invokeEdgeFunction } from "@/lib/supabaseClient";
+import { useAuth } from "@/lib/auth";
+import { Button } from "@/components/ui/Button";
+import { QuizComponent, type QuizQuestion } from "@/components/learning/QuizComponent";
+
+const HOME_CLASS_OPTIONS = [
+    "Class 6",
+    "Class 7",
+    "Class 8",
+    "Class 9",
+    "Class 10",
+    "Class 11",
+    "Class 12",
+];
+const DEFAULT_HOME_CLASS = "Class 10";
+
+type AiQuizCardProps = {
+    context?: "dashboard" | "home";
+};
+
+export function AiQuizCard({ context = "dashboard" }: AiQuizCardProps) {
+    const navigate = useNavigate();
+    const { user } = useAuth();
+    const { courses } = useStudent();
+    const { language } = useLanguage();
+    const t = useTranslate();
+    const isHome = context === "home";
+    const isPremium =
+        user?.user_metadata?.is_premium === true ||
+        user?.user_metadata?.premium === true ||
+        user?.user_metadata?.plan === "premium" ||
+        (user as any)?.app_metadata?.plan === "premium";
+
+    const derivedClasses = useMemo(() => {
+        const unique = new Set<string>();
+        courses.forEach((course) => {
+            if (course.class) {
+                unique.add(course.class);
+            }
+        });
+        return Array.from(unique);
+    }, [courses]);
+
+    const classOptions = useMemo(
+        () => (isHome ? HOME_CLASS_OPTIONS : derivedClasses),
+        [isHome, derivedClasses]
+    );
+
+    const [classLevel, setClassLevel] = useState(() =>
+        isHome ? DEFAULT_HOME_CLASS : derivedClasses[0] ?? ""
+    );
+    const [courseId, setCourseId] = useState(() => courses[0]?.id ?? "");
+    const [chapterId, setChapterId] = useState("");
+    const [loading, setLoading] = useState(false);
+    const [questions, setQuestions] = useState<QuizQuestion[] | null>(null);
+    const [error, setError] = useState<string | null>(null);
+
+    useEffect(() => {
+        if (classOptions.length && (!classLevel || !classOptions.includes(classLevel))) {
+            const fallback = classOptions.includes(DEFAULT_HOME_CLASS)
+                ? DEFAULT_HOME_CLASS
+                : classOptions[0];
+            setClassLevel(fallback);
+        }
+    }, [classLevel, classOptions]);
+
+    const filteredCourses = useMemo(() => {
+        if (!classLevel) return courses;
+        const matches = courses.filter((course) => course.class === classLevel);
+        return matches.length ? matches : courses;
+    }, [courses, classLevel]);
+
+    const courseOptions = isHome ? filteredCourses : courses;
+
+    useEffect(() => {
+        if (!courseOptions.length) return;
+        if (!courseId || !courseOptions.some((course) => course.id === courseId)) {
+            setCourseId(courseOptions[0].id);
+            setChapterId("");
+            setQuestions(null);
+        }
+    }, [courseOptions, courseId]);
+    const selectedCourse = useMemo(
+        () => courseOptions.find((course) => course.id === courseId) ?? courseOptions[0] ?? null,
+        [courseOptions, courseId]
+    );
+    const chapters = selectedCourse?.chapters ?? [];
+    const selectedChapter = chapters.find((chapter) => chapter.id === chapterId) ?? chapters[0];
+
+    useEffect(() => {
+        if (!chapterId && selectedChapter?.id) {
+            setChapterId(selectedChapter.id);
+        }
+    }, [chapterId, selectedChapter]);
+
+    useEffect(() => {
+        setQuestions(null);
+    }, [language]);
+
+    const handleGenerate = async () => {
+        if (!isPremium) {
+            navigate("/pricing");
+            return;
+        }
+        if (!selectedCourse || !selectedChapter) {
+            setError(t({ en: "Select a class, subject, and chapter first.", bn: "প্রথমে ক্লাস, বিষয় ও অধ্যায় নির্বাচন করুন।" }));
+            return;
+        }
+        setLoading(true);
+        setError(null);
+
+        const resolvedClassLevel = isHome ? classLevel : selectedCourse.class ?? classLevel;
+        const { data, error: fnError } = await invokeEdgeFunction<{ questions?: QuizQuestion[] }>("generate-quiz", {
+            subject: selectedCourse.title,
+            chapter: selectedChapter.title,
+            classLevel: resolvedClassLevel,
+            language,
+            count: 10,
+            difficulty: "medium",
+        });
+
+        if (fnError) {
+            const message =
+                (fnError as { error?: string }).error ??
+                t({ en: "Quiz generation failed. Please try again.", bn: "Quiz generation failed. Please try again." });
+            setError(message);
+            setLoading(false);
+            return;
+        }
+
+        if (!data?.questions?.length) {
+            setError(t({ en: "No questions returned. Try again.", bn: "কোনো প্রশ্ন পাওয়া যায়নি। আবার চেষ্টা করুন।" }));
+            setLoading(false);
+            return;
+        }
+
+        setQuestions(data.questions as QuizQuestion[]);
+        setLoading(false);
+    };
+
+    const handleReset = () => {
+        setQuestions(null);
+    };
+
+    const selectionGridClass = isHome
+        ? "mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-3"
+        : "mt-5 grid gap-4 sm:grid-cols-2";
+
+    const cardClass = isHome
+        ? "relative overflow-hidden rounded-2xl border border-primary/20 bg-card/95 p-6 shadow-lg ring-1 ring-primary/10 backdrop-blur transition-shadow hover:shadow-xl"
+        : "relative overflow-hidden rounded-xl border border-border bg-card p-6 shadow-sm";
+
+    return (
+        <div className={cardClass}>
+            {isHome && (
+                <>
+                    <div className="pointer-events-none absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-primary/40 via-secondary/40 to-primary/40" />
+                    <div className="pointer-events-none absolute -right-20 -top-16 h-40 w-40 rounded-full bg-primary/20 blur-3xl" />
+                    <div className="pointer-events-none absolute -bottom-20 left-10 h-32 w-32 rounded-full bg-secondary/20 blur-3xl" />
+                </>
+            )}
+            <div className="relative z-10">
+            <div className="flex items-center justify-between gap-4">
+                <div>
+                    <h3 className="text-lg font-semibold flex items-center gap-2">
+                        <Sparkles className="h-5 w-5 text-primary" />
+                        {t({ en: "AI Quiz Generator", bn: "এআই কুইজ জেনারেটর" })}
+                    </h3>
+                    <p className="text-sm text-muted-foreground">
+                        {t({
+                            en: "Generate chapter-specific MCQs on demand aligned with the NCTB syllabus.",
+                            bn: "NCTB সিলেবাস অনুযায়ী অধ্যায়ভিত্তিক অন-ডিমান্ড MCQ তৈরি করুন।",
+                        })}
+                    </p>
+                </div>
+                <Button onClick={handleReset} variant="outline" disabled={!questions}>
+                    {t({ en: "Reset", bn: "রিসেট" })}
+                </Button>
+            </div>
+
+            <div className={selectionGridClass}>
+                {isHome && (
+                    <div className="space-y-2">
+                        <label className="text-sm font-medium">{t({ en: "Class", bn: "ক্লাস" })}</label>
+                        <select
+                            value={classLevel}
+                            onChange={(event) => {
+                                const nextClass = event.target.value;
+                                setClassLevel(nextClass);
+                                const nextCourse = courses.find((course) => course.class === nextClass);
+                                setCourseId(nextCourse?.id ?? "");
+                                setChapterId("");
+                                setQuestions(null);
+                                setError(null);
+                            }}
+                            className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                        >
+                            {classOptions.map((value) => (
+                                <option key={value} value={value}>
+                                    {value}
+                                </option>
+                            ))}
+                        </select>
+                    </div>
+                )}
+                <div className="space-y-2">
+                    <label className="text-sm font-medium">
+                        {isHome ? t({ en: "Subject", bn: "বিষয়" }) : t({ en: "Course", bn: "কোর্স" })}
+                    </label>
+                    <select
+                        value={selectedCourse?.id ?? ""}
+                        onChange={(event) => {
+                            setCourseId(event.target.value);
+                            setChapterId("");
+                            setQuestions(null);
+                            setError(null);
+                        }}
+                        className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                    >
+                        {courseOptions.map((course) => (
+                            <option key={course.id} value={course.id}>
+                                {course.title}
+                            </option>
+                        ))}
+                    </select>
+                </div>
+                <div className="space-y-2">
+                    <label className="text-sm font-medium">{t({ en: "Chapter", bn: "অধ্যায়" })}</label>
+                    <select
+                        value={selectedChapter?.id ?? ""}
+                        onChange={(event) => {
+                            setChapterId(event.target.value);
+                            setQuestions(null);
+                            setError(null);
+                        }}
+                        className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                    >
+                        {chapters.map((chapter) => (
+                            <option key={chapter.id} value={chapter.id}>
+                                {chapter.title}
+                            </option>
+                        ))}
+                    </select>
+                </div>
+            </div>
+
+            {error && (
+                <div className="mt-4 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+                    {error}
+                </div>
+            )}
+
+            <div className="mt-5 flex flex-wrap items-center gap-3">
+                <Button onClick={handleGenerate} disabled={loading}>
+                    {loading ? t({ en: "Generating...", bn: "তৈরি হচ্ছে..." }) : t({ en: "Generate Quiz", bn: "কুইজ তৈরি করুন" })}
+                </Button>
+                <span className="text-xs text-muted-foreground">
+                    {t({ en: "10 questions - Medium difficulty - MCQ", bn: "১০টি প্রশ্ন - মিডিয়াম লেভেল - MCQ" })}
+                </span>
+            </div>
+
+            {questions && (
+                <div className="mt-6">
+                    <QuizComponent
+                        courseId={selectedCourse?.id ?? ""}
+                        quizId={`ai-${selectedCourse?.id ?? "course"}-${selectedChapter?.id ?? "chapter"}`}
+                        questions={questions ?? undefined}
+                        onComplete={handleReset}
+                    />
+                </div>
+            )}
+            </div>
+        </div>
+    );
+}
